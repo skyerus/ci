@@ -1,0 +1,235 @@
+name: Reusable Guardrails
+
+on:
+  workflow_call:
+    inputs:
+      ci_ref:
+        description: Git ref or SHA of skyerus/ci to check out for guard scripts
+        type: string
+        default: main
+      check_secrets:
+        type: boolean
+        default: true
+      secret_allowlist_paths:
+        type: string
+        default: ""
+      forbidden_files:
+        type: string
+        default: ""
+      allow_files:
+        type: string
+        default: ".env.example"
+      block_videos:
+        type: boolean
+        default: true
+      block_screenshots:
+        type: boolean
+        default: false
+      allow_media_paths:
+        type: string
+        default: ""
+      immutable_paths:
+        type: string
+        default: ""
+      allowed_dir_entries:
+        type: string
+        default: ""
+      forbidden_patterns:
+        type: string
+        default: ""
+      check_agent_guidance:
+        type: boolean
+        default: true
+      require_agents_md:
+        type: boolean
+        default: false
+      max_agents_bytes:
+        type: number
+        default: 0
+      require_claude_symlink:
+        type: boolean
+        default: false
+      skills_dir:
+        type: string
+        default: ".agents/skills"
+      require_skills:
+        type: string
+        default: ""
+      check_all_md_links:
+        type: boolean
+        default: false
+      check_design_review_trailer:
+        type: boolean
+        default: false
+      design_review_trailer_key:
+        type: string
+        default: "Design-System"
+      design_review_doc_path:
+        type: string
+        default: "docs/DESIGN-SYSTEM.md"
+      supabase_object_prefix:
+        type: string
+        default: ""
+      supabase_function_prefix:
+        type: string
+        default: ""
+      supabase_allowed_buckets:
+        type: string
+        default: ""
+      xcodegen_project_yml:
+        type: string
+        default: ""
+      xcodegen_forbid_tracked_xcodeproj:
+        type: boolean
+        default: false
+      xcodegen_pbxproj:
+        type: string
+        default: ""
+      xcodegen_source_dirs:
+        type: string
+        default: ""
+      xcodegen_exclude_globs:
+        type: string
+        default: ""
+      pr_media_labels:
+        type: string
+        default: "flagship,launch"
+      pr_ui_screenshot_paths:
+        type: string
+        default: ""
+      pr_ui_screenshot_mode:
+        type: string
+        default: "warn"
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails:
+    runs-on: ["self-hosted", "Linux", "X64", "sable-node-linux"]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: ${{ (inputs.immutable_paths != '' || inputs.check_design_review_trailer || inputs.pr_ui_screenshot_paths != '') && 0 || 1 }}
+          persist-credentials: false
+
+      - name: Checkout shared CI scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: skyerus/ci
+          ref: ${{ inputs.ci_ref }}
+          path: .ci-tools
+          persist-credentials: false
+
+      - name: Run repository hygiene guard
+        env:
+          CI_CHECK_SECRETS: ${{ inputs.check_secrets }}
+          CI_SECRET_ALLOWLIST: ${{ inputs.secret_allowlist_paths }}
+          CI_FORBIDDEN_FILES: ${{ inputs.forbidden_files }}
+          CI_ALLOW_FILES: ${{ inputs.allow_files }}
+          CI_BLOCK_VIDEOS: ${{ inputs.block_videos }}
+          CI_BLOCK_SCREENSHOTS: ${{ inputs.block_screenshots }}
+          CI_ALLOW_MEDIA: ${{ inputs.allow_media_paths }}
+          CI_IMMUTABLE_PATHS: ${{ inputs.immutable_paths }}
+          CI_ALLOWED_DIR_ENTRIES: ${{ inputs.allowed_dir_entries }}
+          CI_FORBIDDEN_PATTERNS: ${{ inputs.forbidden_patterns }}
+          CI_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          CI_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'HEAD' }}
+        run: |
+          args=(--root . --allow-files "$CI_ALLOW_FILES")
+          if [ "$CI_CHECK_SECRETS" = "false" ]; then args+=(--no-check-secrets); fi
+          if [ -n "$CI_SECRET_ALLOWLIST" ]; then args+=(--secret-allowlist-paths "$CI_SECRET_ALLOWLIST"); fi
+          if [ -n "$CI_FORBIDDEN_FILES" ]; then args+=(--forbidden-files "$CI_FORBIDDEN_FILES"); fi
+          if [ "$CI_BLOCK_VIDEOS" = "false" ]; then args+=(--no-block-videos); fi
+          if [ "$CI_BLOCK_SCREENSHOTS" = "true" ]; then args+=(--block-screenshots); fi
+          if [ -n "$CI_ALLOW_MEDIA" ]; then args+=(--allow-media-paths "$CI_ALLOW_MEDIA"); fi
+          if [ -n "$CI_IMMUTABLE_PATHS" ] && [ -n "$CI_BASE_SHA" ]; then
+            args+=(--immutable-paths "$CI_IMMUTABLE_PATHS" --base-ref "$CI_BASE_SHA" --head-ref "$CI_HEAD_SHA")
+          fi
+          if [ -n "$CI_ALLOWED_DIR_ENTRIES" ]; then args+=(--allowed-dir-entries "$CI_ALLOWED_DIR_ENTRIES"); fi
+          if [ -n "$CI_FORBIDDEN_PATTERNS" ]; then args+=(--forbidden-patterns "$CI_FORBIDDEN_PATTERNS"); fi
+          python3 .ci-tools/scripts/check_repo_hygiene.py "${args[@]}"
+
+      - name: Run agent guidance and link integrity guard
+        if: inputs.check_agent_guidance
+        env:
+          CI_REQUIRE_AGENTS: ${{ inputs.require_agents_md }}
+          CI_MAX_AGENTS_BYTES: ${{ inputs.max_agents_bytes }}
+          CI_REQUIRE_CLAUDE: ${{ inputs.require_claude_symlink }}
+          CI_SKILLS_DIR: ${{ inputs.skills_dir }}
+          CI_REQUIRE_SKILLS: ${{ inputs.require_skills }}
+          CI_CHECK_ALL_MD: ${{ inputs.check_all_md_links }}
+        run: |
+          args=(--root . --skills-dir "$CI_SKILLS_DIR" --max-agents-bytes "$CI_MAX_AGENTS_BYTES")
+          if [ "$CI_REQUIRE_AGENTS" = "true" ]; then args+=(--require-agents-md); fi
+          if [ "$CI_REQUIRE_CLAUDE" = "true" ]; then args+=(--require-claude-symlink); fi
+          if [ -n "$CI_REQUIRE_SKILLS" ]; then args+=(--require-skills "$CI_REQUIRE_SKILLS"); fi
+          if [ "$CI_CHECK_ALL_MD" = "true" ]; then args+=(--check-all-md-links); fi
+          python3 .ci-tools/scripts/check_agent_guidance.py "${args[@]}"
+
+      - name: Run design-review commit trailer guard
+        if: inputs.check_design_review_trailer && github.event_name == 'pull_request'
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_TRAILER_KEY: ${{ inputs.design_review_trailer_key }}
+          CI_DOC_PATH: ${{ inputs.design_review_doc_path }}
+        run: |
+          python3 .ci-tools/scripts/check_design_review_trailer.py \
+            --root . \
+            --base-ref "$CI_BASE_SHA" \
+            --head-ref "$CI_HEAD_SHA" \
+            --trailer-key "$CI_TRAILER_KEY" \
+            --doc-path "$CI_DOC_PATH"
+
+      - name: Run Supabase namespace isolation guard
+        if: inputs.supabase_object_prefix != '' || inputs.supabase_function_prefix != '' || inputs.supabase_allowed_buckets != ''
+        env:
+          CI_SB_OBJ: ${{ inputs.supabase_object_prefix }}
+          CI_SB_FN: ${{ inputs.supabase_function_prefix }}
+          CI_SB_BUCKETS: ${{ inputs.supabase_allowed_buckets }}
+        run: |
+          python3 .ci-tools/scripts/check_supabase_isolation.py \
+            --root . \
+            --object-prefix "$CI_SB_OBJ" \
+            --function-prefix "$CI_SB_FN" \
+            --allowed-buckets "$CI_SB_BUCKETS"
+
+      - name: Run XcodeGen project sync guard
+        if: inputs.xcodegen_project_yml != '' || inputs.xcodegen_pbxproj != ''
+        env:
+          CI_PROJECT_YML: ${{ inputs.xcodegen_project_yml }}
+          CI_FORBID_XCODEPROJ: ${{ inputs.xcodegen_forbid_tracked_xcodeproj }}
+          CI_PBXPROJ: ${{ inputs.xcodegen_pbxproj }}
+          CI_SOURCE_DIRS: ${{ inputs.xcodegen_source_dirs }}
+          CI_EXCLUDE_GLOBS: ${{ inputs.xcodegen_exclude_globs }}
+        run: |
+          args=(--root .)
+          if [ -n "$CI_PROJECT_YML" ]; then args+=(--project-yml "$CI_PROJECT_YML"); fi
+          if [ "$CI_FORBID_XCODEPROJ" = "true" ]; then args+=(--forbid-tracked-xcodeproj); fi
+          if [ -n "$CI_PBXPROJ" ]; then args+=(--pbxproj "$CI_PBXPROJ" --source-dirs "$CI_SOURCE_DIRS" --exclude-globs "$CI_EXCLUDE_GLOBS"); fi
+          python3 .ci-tools/scripts/check_xcodegen_sync.py "${args[@]}"
+
+      - name: Run PR description policy guard
+        if: github.event_name == 'pull_request'
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          CI_MEDIA_LABELS: ${{ inputs.pr_media_labels }}
+          CI_UI_PATHS: ${{ inputs.pr_ui_screenshot_paths }}
+          CI_UI_MODE: ${{ inputs.pr_ui_screenshot_mode }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_FILE=""
+          if [ -n "$CI_UI_PATHS" ] && [ -n "$CI_BASE_SHA" ]; then
+            CHANGED_FILE="$(mktemp)"
+            git diff --name-only "$CI_BASE_SHA...$CI_HEAD_SHA" > "$CHANGED_FILE"
+          fi
+          python3 .ci-tools/scripts/check_pr_policy.py \
+            --media-labels "$CI_MEDIA_LABELS" \
+            --ui-screenshot-paths "$CI_UI_PATHS" \
+            --ui-screenshot-mode "$CI_UI_MODE" \
+            --changed-files-file "$CHANGED_FILE"

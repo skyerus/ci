@@ -1,0 +1,62 @@
+name: Reusable Python Tests
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        type: string
+        default: "."
+      pythonpath:
+        type: string
+        default: "."
+      discover_dir:
+        type: string
+        default: "tests"
+      pattern:
+        type: string
+        default: "test_*.py"
+      extra_test_dirs:
+        description: Optional comma-separated additional directories to run unittest discovery in
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: ["self-hosted", "Linux", "X64", "sable-node-linux"]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Run Python unittest suite
+        env:
+          CI_WORKDIR: ${{ inputs.working_directory }}
+          CI_PYTHONPATH: ${{ inputs.pythonpath }}
+          CI_DISCOVER_DIR: ${{ inputs.discover_dir }}
+          CI_PATTERN: ${{ inputs.pattern }}
+          CI_EXTRA_DIRS: ${{ inputs.extra_test_dirs }}
+        run: |
+          set -euo pipefail
+          python3 --version
+          (
+            cd "$CI_WORKDIR"
+            PYTHONPATH="$CI_PYTHONPATH" python3 -m unittest discover -s "$CI_DISCOVER_DIR" -p "$CI_PATTERN" -v
+          )
+          if [ -n "$CI_EXTRA_DIRS" ]; then
+            IFS=',' read -ra EXTRA <<< "$CI_EXTRA_DIRS"
+            for dir in "${EXTRA[@]}"; do
+              dir="${dir#"${dir%%[![:space:]]*}"}"
+              dir="${dir%"${dir##*[![:space:]]}"}"
+              [ -n "$dir" ] || continue
+              echo "=== Running tests in $dir ==="
+              (
+                cd "$dir"
+                PYTHONPATH="." python3 -m unittest discover -s . -p "$CI_PATTERN" -v
+              )
+            done
+          fi

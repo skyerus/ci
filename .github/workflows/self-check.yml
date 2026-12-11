@@ -1,0 +1,28 @@
+name: Self Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ["self-hosted", "Linux", "X64", "sable-node-linux"]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: Run guard script unit tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run hygiene and guidance self-checks
+        run: |
+          python3 scripts/check_repo_hygiene.py --root . --secret-allowlist-paths "tests/"
+          python3 scripts/check_agent_guidance.py --root . --require-agents-md --check-all-md-links

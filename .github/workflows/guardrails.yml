@@ -112,7 +112,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          fetch-depth: ${{ (inputs.immutable_paths != '' || inputs.check_design_review_trailer || inputs.pr_ui_screenshot_paths != '') && 0 || 1 }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Checkout shared CI scripts

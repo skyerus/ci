@@ -36,6 +36,30 @@ SECRET_RULES: list[tuple[str, re.Pattern[str]]] = [
         "Private key block",
         re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"),
     ),
+    (
+        "Supabase signed URL",
+        re.compile(
+            r"supabase\.co/storage/v1/object/(?:upload/)?sign/[^\s\"'<>]*[?&]token=eyJ[A-Za-z0-9_.-]{10,}"
+        ),
+    ),
+    (
+        "Google resumable upload session URI",
+        re.compile(
+            r"googleapis\.com/upload/[^\s\"'<>]*[?&]upload_id=[A-Za-z0-9_%~.-]{16,}"
+        ),
+    ),
+    (
+        "Meta/Instagram access token",
+        re.compile(r"\b(?:IG(?:AA|Q)[A-Za-z0-9_-]{24,}|EAA[A-Za-z0-9]{24,})\b"),
+    ),
+    (
+        "Raw Authorization Bearer token",
+        re.compile(
+            r"(?i)\bAuthorization:\s*Bearer\s+"
+            r"(?!(?:YOUR_|EXAMPLE_|PLACEHOLDER|REDACTED|DUMMY_|FAKE_|TEST_TOKEN|REPLACE_ME|INSERT_)[A-Za-z0-9._-]*\b)"
+            r"[A-Za-z0-9._~+/-]{20,}"
+        ),
+    ),
 ]
 
 
@@ -58,20 +82,44 @@ def parse_csv(raw: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def normalize_posix_path(raw: str) -> str:
+    """Normalize a relative POSIX path while preserving leading dots on dotfiles/dotdirs."""
+    value = raw.replace("\\", "/")
+    while value.startswith("./") or value.startswith("/"):
+        if value.startswith("./"):
+            value = value[2:]
+        else:
+            value = value[1:]
+    if not value or value == ".":
+        return ""
+    trailing_slash = value.endswith("/")
+    norm = pathlib.PurePosixPath(value).as_posix()
+    if norm == ".":
+        return ""
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if trailing_slash and not norm.endswith("/"):
+        norm += "/"
+    return norm
+
+
 def matches_any_prefix_or_glob(path: str, rules: list[str]) -> bool:
-    norm = path.lstrip("./")
+    norm = normalize_posix_path(path).rstrip("/")
+    if not norm:
+        return False
+    basename = pathlib.PurePosixPath(norm).name
     for rule in rules:
-        r = rule.lstrip("./")
+        r = normalize_posix_path(rule.strip())
         if not r:
             continue
         if r.endswith("/"):
             if norm.startswith(r):
                 return True
         elif any(ch in r for ch in "*?["):
-            if fnmatch.fnmatch(norm, r) or fnmatch.fnmatch(pathlib.PurePosixPath(norm).name, r):
+            if fnmatch.fnmatch(norm, r) or fnmatch.fnmatch(basename, r):
                 return True
         else:
-            if norm == r or norm.startswith(r + "/") or pathlib.PurePosixPath(norm).name == r:
+            if norm == r or norm.startswith(r + "/") or basename == r:
                 return True
     return False
 
@@ -162,7 +210,7 @@ def check_allowed_dir_entries(tracked: list[str], specs: list[str]) -> list[str]
         if ":" not in spec:
             raise ValueError(f"Invalid allowed-dir-entries spec (expected dir:a|b): {spec}")
         directory, allowed_raw = spec.split(":", 1)
-        directory = directory.strip().strip("/")
+        directory = normalize_posix_path(directory.strip()).rstrip("/")
         allowed = {item.strip() for item in allowed_raw.split("|") if item.strip()}
         prefix = directory + "/"
         for rel in tracked:

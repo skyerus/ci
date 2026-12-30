@@ -28,6 +28,16 @@ def parse_pbxproj_swift_names(pbxproj_text: str) -> set[str]:
     return names
 
 
+def check_forbid_tracked_xcodeproj(root: pathlib.Path) -> list[str]:
+    violations: list[str] = []
+    for rel in git_tracked_files(root):
+        if ".xcodeproj/" in rel or rel.endswith(".xcodeproj"):
+            violations.append(
+                f"generated Xcode project file should not be tracked in Git: {rel}"
+            )
+    return violations
+
+
 def check_project_yml(
     root: pathlib.Path,
     *,
@@ -37,7 +47,10 @@ def check_project_yml(
     violations: list[str] = []
     yml_path = root / project_yml_rel
     if not yml_path.is_file():
-        return [f"missing XcodeGen spec: {project_yml_rel}"]
+        violations.append(f"missing XcodeGen spec: {project_yml_rel}")
+        if forbid_tracked_xcodeproj:
+            violations.extend(check_forbid_tracked_xcodeproj(root))
+        return violations
 
     in_sources = False
     sources_indent = -1
@@ -69,11 +82,7 @@ def check_project_yml(
                     violations.append(f"{project_yml_rel}: declared source path does not exist: {rel}")
 
     if forbid_tracked_xcodeproj:
-        for rel in git_tracked_files(root):
-            if ".xcodeproj/" in rel or rel.endswith(".xcodeproj"):
-                violations.append(
-                    f"generated Xcode project file should not be tracked in Git: {rel}"
-                )
+        violations.extend(check_forbid_tracked_xcodeproj(root))
     return violations
 
 
@@ -125,9 +134,11 @@ def main(argv: list[str] | None = None) -> int:
             check_project_yml(
                 root,
                 project_yml_rel=args.project_yml,
-                forbid_tracked_xcodeproj=args.forbid_tracked_xcodeproj,
+                forbid_tracked_xcodeproj=False,
             )
         )
+    if args.forbid_tracked_xcodeproj:
+        violations.extend(check_forbid_tracked_xcodeproj(root))
     if args.pbxproj:
         dirs = [d.strip() for d in args.source_dirs.split(",") if d.strip()]
         excludes = [g.strip() for g in args.exclude_globs.split(",") if g.strip()]

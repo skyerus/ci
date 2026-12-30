@@ -4,9 +4,9 @@ on:
   workflow_call:
     inputs:
       ci_ref:
-        description: Git ref or SHA of skyerus/ci to check out for guard scripts
+        description: Full 40-character commit SHA of skyerus/ci to check out for guard scripts
         type: string
-        default: main
+        required: true
       check_secrets:
         type: boolean
         default: true
@@ -106,9 +106,18 @@ permissions:
 
 jobs:
   guardrails:
-    runs-on: ["self-hosted", "Linux", "X64", "sable-node-linux"]
+    runs-on: ${{ fromJSON(((github.actor != 'skyerus' && github.actor != 'github-actions[bot]' && github.actor != 'odneme') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '["ubuntu-24.04"]' || '["self-hosted","Linux","X64","sable-node-linux"]') }}
     timeout-minutes: 10
     steps:
+      - name: Validate pinned ci_ref commit SHA
+        env:
+          CI_REF: ${{ inputs.ci_ref }}
+        run: |
+          if [[ ! "$CI_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::inputs.ci_ref must be a full 40-character lowercase hex commit SHA (got: '$CI_REF')" >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -198,7 +207,7 @@ jobs:
             --allowed-buckets "$CI_SB_BUCKETS"
 
       - name: Run XcodeGen project sync guard
-        if: inputs.xcodegen_project_yml != '' || inputs.xcodegen_pbxproj != ''
+        if: inputs.xcodegen_project_yml != '' || inputs.xcodegen_pbxproj != '' || inputs.xcodegen_forbid_tracked_xcodeproj
         env:
           CI_PROJECT_YML: ${{ inputs.xcodegen_project_yml }}
           CI_FORBID_XCODEPROJ: ${{ inputs.xcodegen_forbid_tracked_xcodeproj }}
@@ -224,9 +233,10 @@ jobs:
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           CHANGED_FILE=""
+          trap 'if [ -n "$CHANGED_FILE" ]; then rm -f -- "$CHANGED_FILE"; fi' EXIT
           if [ -n "$CI_UI_PATHS" ] && [ -n "$CI_BASE_SHA" ]; then
             CHANGED_FILE="$(mktemp)"
-            git diff --name-only "$CI_BASE_SHA...$CI_HEAD_SHA" > "$CHANGED_FILE"
+            git -c core.quotepath=false diff --name-only "$CI_BASE_SHA...$CI_HEAD_SHA" > "$CHANGED_FILE"
           fi
           python3 .ci-tools/scripts/check_pr_policy.py \
             --media-labels "$CI_MEDIA_LABELS" \

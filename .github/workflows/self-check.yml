@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ["self-hosted", "Linux", "X64", "sable-node-linux"]
+    runs-on: ${{ fromJSON(((github.actor != 'skyerus' && github.actor != 'github-actions[bot]' && github.actor != 'odneme') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '["ubuntu-24.04"]' || '["self-hosted","Linux","X64","sable-node-linux"]') }}
     timeout-minutes: 10
     steps:
       - name: Checkout repository

@@ -155,6 +155,52 @@ class RepoHygieneTests(unittest.TestCase):
             ],
         )
 
+    def test_blocks_supabase_google_meta_and_raw_bearer_secrets_and_allows_placeholders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            init_git_repo(root)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            # Build synthetic secrets dynamically so this test file stays clean.
+            supa_jwt = "eyJ" + "aB12cD34eF56gH78"
+            supa_url = f"https://demo.supabase.co/storage/v1/object/sign/priv/clip.mp4?token={supa_jwt}"
+            supa_upload = f"https://demo.supabase.co/storage/v1/object/upload/sign/priv/clip.mp4?token={supa_jwt}"
+            goog_upload = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=" + ("AEnB2Up" + "x9Y8z7W6v5U4t3")
+            igaa_tok = "IGAA" + "k9M8n7B6v5C4x3Z2a1S0d9F8g7H6"
+            eaag_tok = "EAAG" + "m4N3b2V1c0X9z8A7s6D5f4G3h2J1"
+            eaa_tok = "EAA" + "p0O9i8U7y6T5r4E3w2Q1a2S3d4F5"
+            raw_bearer = "Authorization: " + "Bearer " + "s3cr3tTok3nValu3_9876543210"
+
+            (root / "src" / "leaks.txt").write_text(
+                "\n".join([supa_url, supa_upload, goog_upload, igaa_tok, eaag_tok, eaa_tok, raw_bearer]) + "\n"
+            )
+            (root / "src" / "benign.md").write_text(
+                "\n".join(
+                    [
+                        "https://demo.supabase.co/storage/v1/object/sign/priv/clip.mp4?token=<jwt>",
+                        "https://www.googleapis.com/upload/drive/v3/files?upload_id=<session_id>",
+                        "Authorization: Bearer <token>",
+                        "Authorization: Bearer YOUR_ACCESS_TOKEN_HERE_12345",
+                        "Authorization: Bearer PLACEHOLDER_TOKEN_VALUE_12345",
+                        f"{raw_bearer}  # ci:allow-secret",
+                    ]
+                )
+                + "\n"
+            )
+            (root / "tests" / "fixture.txt").write_text(raw_bearer + "\n")
+            commit_all(root, "secret scan cases")
+
+            tracked = hygiene.git_tracked_files(root)
+            violations = hygiene.check_secrets(root, tracked, ["tests/"])
+            self.assertEqual(len(violations), 7, msg=f"unexpected violations: {violations}")
+            for v in violations:
+                self.assertTrue(v.startswith("src/leaks.txt:"), msg=f"unexpected file flagged: {v}")
+            self.assertTrue(any("Supabase signed URL" in v for v in violations))
+            self.assertTrue(any("Google resumable upload session URI" in v for v in violations))
+            self.assertTrue(any("Meta/Instagram access token" in v for v in violations))
+            self.assertTrue(any("Raw Authorization Bearer token" in v for v in violations))
+            self.assertEqual(hygiene.check_secrets(root, ["src/benign.md", "tests/fixture.txt"], ["tests/"]), [])
+
 
 class AgentGuidanceTests(unittest.TestCase):
     def test_valid_and_invalid_guidance(self):
@@ -178,6 +224,100 @@ class AgentGuidanceTests(unittest.TestCase):
             # Break a link
             (root / "AGENTS.md").write_text("# Agents\nSee [missing](docs/nope.md).\n")
             self.assertEqual(guidance.main(["--root", str(root)]), 1)
+
+    def test_blocks_escaping_symlinks_and_symlinked_agents_md(self):
+        with tempfile.TemporaryDirectory() as outer:
+            outer_path = pathlib.Path(outer)
+            outside_secret = outer_path / "outside.txt"
+            outside_secret.write_text("top-secret\n")
+            root = outer_path / "repo"
+            root.mkdir()
+            init_git_repo(root)
+            (root / "AGENTS.md").write_text("# Canonical\n")
+            (root / "CLAUDE.md").symlink_to("AGENTS.md")
+            (root / "escape.txt").symlink_to("../outside.txt")
+            commit_all(root, "escaping symlink")
+
+            tracked = guidance.git_tracked_files(root)
+            sym_violations = guidance.check_broken_symlinks(root, tracked)
+            self.assertEqual(len(sym_violations), 1)
+            self.assertIn("escapes repository root", sym_violations[0])
+
+            # Replace AGENTS.md with a symlink to another tracked file -> must be rejected.
+            (root / "real.md").write_text("# Real\n")
+            (root / "AGENTS.md").unlink()
+            (root / "AGENTS.md").symlink_to("real.md")
+            root_violations = guidance.check_root_guidance(
+                root, require_agents_md=False, max_agents_bytes=0, require_claude_symlink=False
+            )
+            self.assertEqual(len(root_violations), 1)
+            self.assertIn("not a symlink", root_violations[0])
+
+    def test_validates_local_images_and_strips_inline_and_fenced_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            init_git_repo(root)
+            (root / "docs").mkdir()
+            (root / "docs" / "ok.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (root / "docs" / "guide.md").write_text("# Guide\n")
+            (root / "AGENTS.md").write_text(
+                "# Agents\n"
+                "Inline code `[fake](docs/missing.md)` and ``multi `tick` ![fake](docs/missing.png)``.\n"
+                "Valid image ![logo](docs/ok.png) and nested [![badge](docs/ok.png)](docs/guide.md).\n"
+                "````markdown\n"
+                "```\n"
+                "![inside-4-tick-fence](docs/nope.png)\n"
+                "~~~\n"
+                "[still-inside](docs/nope.md)\n"
+                "````\n"
+            )
+            commit_all(root, "valid images and code spans")
+            tracked = guidance.git_tracked_files(root)
+            self.assertEqual(guidance.check_markdown_links(root, tracked, check_all_md=True), [])
+
+            # Broken local image outside code must fail.
+            (root / "AGENTS.md").write_text("# Agents\n![broken](docs/does-not-exist.png)\n")
+            violations = guidance.check_markdown_links(root, tracked, check_all_md=True)
+            self.assertEqual(len(violations), 1)
+            self.assertIn("docs/does-not-exist.png", violations[0])
+
+    def test_yaml_block_scalar_and_nested_frontmatter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            init_git_repo(root)
+            (root / "AGENTS.md").write_text("# Agents\n")
+
+            good_folded = root / ".agents" / "skills" / "folded"
+            good_folded.mkdir(parents=True)
+            (good_folded / "SKILL.md").write_text(
+                "---\n"
+                "name: folded\n"
+                "description: >-\n"
+                "  First folded line\n"
+                "  second folded line.\n"
+                "metadata:\n"
+                "  version: 1.1.1\n"
+                "---\n# Folded\n"
+            )
+            good_literal = root / ".agents" / "skills" / "literal"
+            good_literal.mkdir(parents=True)
+            (good_literal / "SKILL.md").write_text(
+                "---\n"
+                "name: literal\n"
+                "description: |\n"
+                "  Literal line 1\n"
+                "  Literal line 2\n"
+                "---\n# Literal\n"
+            )
+            commit_all(root, "valid block scalar skills")
+            self.assertEqual(guidance.check_skills_dir(root, ".agents/skills", require_skills=["folded", "literal"]), [])
+
+            # Empty block scalar description must fail!
+            bad_empty = root / ".agents" / "skills" / "empty-desc"
+            bad_empty.mkdir(parents=True)
+            (bad_empty / "SKILL.md").write_text("---\nname: empty-desc\ndescription: >\n---\n# Bad\n")
+            violations = guidance.check_skills_dir(root, ".agents/skills", require_skills=[])
+            self.assertTrue(any("empty-desc/SKILL.md: frontmatter must include description" in v for v in violations))
 
 
 class DesignReviewTrailerTests(unittest.TestCase):
@@ -410,6 +550,62 @@ class SupabaseIsolationTests(unittest.TestCase):
                 ["supabase/migrations/002_bad_only.sql: public object 'public.other_table' must start with 'app_cms_'"],
             )
 
+    def test_config_toml_function_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "supabase" / "functions" / "app-cms-save").mkdir(parents=True)
+            (root / "supabase" / "functions" / "app-cms-team").mkdir(parents=True)
+            (root / "supabase" / "functions" / "_shared").mkdir(parents=True)
+            (root / "supabase" / "functions" / "tests").mkdir(parents=True)
+
+            # Without config.toml, parity check is a no-op.
+            self.assertEqual(supabase_iso.check_config_toml_parity(root, "app-cms-"), [])
+
+            # Complete config.toml passes.
+            cfg = root / "supabase" / "config.toml"
+            cfg.write_text(
+                'project_id = "demo"\n\n'
+                "[functions.app-cms-save]\n"
+                "verify_jwt = false\n\n"
+                "[functions.app-cms-team]\n"
+                "verify_jwt = true\n"
+            )
+            self.assertEqual(supabase_iso.check_config_toml_parity(root, "app-cms-"), [])
+
+            # Missing [functions.app-cms-team] block must fail.
+            cfg.write_text("[functions.app-cms-save]\nverify_jwt = false\n")
+            missing = supabase_iso.check_config_toml_parity(root, "app-cms-")
+            self.assertEqual(len(missing), 1)
+            self.assertIn("missing [functions.app-cms-team]", missing[0])
+
+            # Missing verify_jwt or non-boolean verify_jwt must fail.
+            cfg.write_text(
+                "[functions.app-cms-save]\n"
+                'entrypoint = "./functions/app-cms-save/index.ts"\n\n'
+                "[functions.app-cms-team]\n"
+                'verify_jwt = "false"\n'
+            )
+            bad_jwt = supabase_iso.check_config_toml_parity(root, "app-cms-")
+            self.assertEqual(len(bad_jwt), 2)
+            self.assertTrue(all("verify_jwt" in v for v in bad_jwt))
+
+            # Prefix violation in config.toml must fail when function_prefix is supplied.
+            cfg.write_text(
+                "[functions.app-cms-save]\nverify_jwt = false\n"
+                "[functions.app-cms-team]\nverify_jwt = false\n"
+                "[functions.other-fn]\nverify_jwt = false\n"
+            )
+            bad_prefix = supabase_iso.check_config_toml_parity(root, "app-cms-")
+            self.assertEqual(len(bad_prefix), 1)
+            self.assertIn("other-fn", bad_prefix[0])
+
+            # Main CLI surfaces config.toml parity failures with exit code 1.
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(
+                    supabase_iso.main(["--root", str(root), "--function-prefix", "app-cms-"]),
+                    1,
+                )
+
 
 class XcodeGenSyncTests(unittest.TestCase):
     def test_detects_missing_swift_file_in_pbxproj(self):
@@ -576,6 +772,96 @@ class WorkflowRegressionTests(unittest.TestCase):
             )
             self.assertNotEqual(proc_fail.returncode, 0)
             self.assertIn("boom on line 2", proc_fail.stdout + proc_fail.stderr)
+
+    def test_workflows_route_trusted_actors_to_self_hosted_and_forks_to_hosted(self):
+        import json
+        import re
+        from types import SimpleNamespace
+
+        def eval_gh_runs_on(expr: str, ctx: dict) -> list[str]:
+            """Evaluate GitHub Actions fromJSON(...) expression in pure Python."""
+            m = re.fullmatch(r"fromJSON\((.+)\)", expr.strip())
+            self.assertIsNotNone(m, msg=f"runs-on must wrap fromJSON(...): {expr}")
+            inner = m.group(1)
+            py_expr = inner.replace("&&", " and ").replace("||", " or ")
+
+            def to_ns(obj):
+                if isinstance(obj, dict):
+                    return SimpleNamespace(**{k: to_ns(v) for k, v in obj.items()})
+                return obj
+
+            result_json = eval(py_expr, {"__builtins__": {}}, {"github": to_ns(ctx)})
+            return json.loads(result_json)
+
+        workflows_dir = self.REPO_ROOT / ".github" / "workflows"
+        expected_local = ["self-hosted", "Linux", "X64", "sable-node-linux"]
+        expected_hosted = ["ubuntu-24.04"]
+
+        for name in ("guardrails.yml", "python-tests.yml", "self-check.yml"):
+            text = (workflows_dir / name).read_text(encoding="utf-8")
+            matches = re.findall(r"runs-on:\s*\$\{\{\s*(.+?)\s*\}\}", text)
+            self.assertTrue(matches, msg=f"{name} must use a dynamic runs-on expression")
+            for expr in matches:
+                for actor in ("skyerus", "github-actions[bot]", "odneme"):
+                    same_repo_pr = {
+                        "actor": actor,
+                        "event_name": "pull_request",
+                        "repository": "skyerus/demo",
+                        "event": {"pull_request": {"head": {"repo": {"full_name": "skyerus/demo"}}}},
+                    }
+                    push_ev = {"actor": actor, "event_name": "push", "repository": "skyerus/demo", "event": {}}
+                    for ctx in (same_repo_pr, push_ev):
+                        self.assertEqual(eval_gh_runs_on(expr, ctx), expected_local, msg=f"{name} ctx={ctx}")
+
+                fork_pr = {
+                    "actor": "skyerus",
+                    "event_name": "pull_request",
+                    "repository": "skyerus/demo",
+                    "event": {"pull_request": {"head": {"repo": {"full_name": "external/demo"}}}},
+                }
+                ext_actor = {
+                    "actor": "external-contributor",
+                    "event_name": "pull_request",
+                    "repository": "skyerus/demo",
+                    "event": {"pull_request": {"head": {"repo": {"full_name": "skyerus/demo"}}}},
+                }
+                for ctx in (fork_pr, ext_actor):
+                    self.assertEqual(eval_gh_runs_on(expr, ctx), expected_hosted, msg=f"{name} ctx={ctx}")
+
+    def test_guardrails_requires_pinned_40_char_ci_ref(self):
+        workflow = (self.REPO_ROOT / ".github" / "workflows" / "guardrails.yml").read_text(encoding="utf-8")
+        # ci_ref must be required and must not default to mutable 'main'.
+        ci_ref_block = workflow.split("ci_ref:", 1)[1].split("check_secrets:", 1)[0]
+        self.assertIn("required: true", ci_ref_block)
+        self.assertNotIn("default:", ci_ref_block)
+
+        # Extract and execute the Validate pinned ci_ref commit SHA step script.
+        step_section = workflow.split("name: Validate pinned ci_ref commit SHA", 1)[1].split(
+            "name: Checkout repository", 1
+        )[0]
+        run_lines = step_section.split("run: |", 1)[1].splitlines()
+        bash_script = "\n".join(line[10:] if len(line) >= 10 else "" for line in run_lines) + "\n"
+
+        valid_sha = "bd5114a59fff26f0646cf779a9b70738688f82f1"
+        ok = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", bash_script],
+            env={**os.environ, "CI_REF": valid_sha},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok.returncode, 0, msg=ok.stdout + ok.stderr)
+
+        for bad_ref in ("main", "", "bd5114a", valid_sha.upper(), valid_sha + "0", valid_sha + "\n", "refs/heads/main"):
+            with self.subTest(bad_ref=bad_ref):
+                res = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", bash_script],
+                    env={**os.environ, "CI_REF": bad_ref},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(res.returncode, 0, msg=f"bad ci_ref {bad_ref!r} should have failed")
 
 
 class PrPolicyTests(unittest.TestCase):

@@ -7,6 +7,7 @@ import dataclasses
 import pathlib
 import re
 import sys
+import tomllib
 
 DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 TWO_CHAR_OPS = {"||", "::", "!=", "<>", "<=", ">=", "->", "->>", "#>"}
@@ -1181,20 +1182,67 @@ def _collect_sql_files(root: pathlib.Path) -> list[pathlib.Path]:
     return found
 
 
-def check_functions(root: pathlib.Path, function_prefix: str) -> list[str]:
-    if not function_prefix:
-        return []
+def _discover_function_dirs(root: pathlib.Path) -> list[str]:
     fn_root = root / "supabase" / "functions"
     if not fn_root.is_dir():
         return []
+    return [
+        entry.name
+        for entry in sorted(fn_root.iterdir())
+        if entry.is_dir() and not entry.name.startswith(("_", ".")) and entry.name != "tests"
+    ]
+
+
+def check_functions(root: pathlib.Path, function_prefix: str) -> list[str]:
+    if not function_prefix:
+        return []
     violations: list[str] = []
-    for entry in sorted(fn_root.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(("_", ".")) or entry.name == "tests":
-            continue
-        if not entry.name.startswith(function_prefix):
+    for name in _discover_function_dirs(root):
+        if not name.startswith(function_prefix):
             violations.append(
-                f"supabase/functions/{entry.name}: function directory must start with '{function_prefix}'"
+                f"supabase/functions/{name}: function directory must start with '{function_prefix}'"
             )
+    return violations
+
+
+def check_config_toml_parity(root: pathlib.Path, function_prefix: str = "") -> list[str]:
+    """Verify every deployed edge function has a [functions.<name>] entry declaring verify_jwt."""
+    fn_root = root / "supabase" / "functions"
+    config_path = root / "supabase" / "config.toml"
+    if not fn_root.is_dir() or not config_path.is_file():
+        return []
+
+    try:
+        parsed = tomllib.loads(config_path.read_text(encoding="utf-8", errors="replace"))
+    except tomllib.TOMLDecodeError as exc:
+        return [f"supabase/config.toml: invalid TOML ({exc})"]
+
+    functions_cfg = parsed.get("functions")
+    if functions_cfg is None:
+        functions_cfg = {}
+    elif not isinstance(functions_cfg, dict):
+        return ["supabase/config.toml: [functions] must be a table"]
+
+    violations: list[str] = []
+    for name in _discover_function_dirs(root):
+        block = functions_cfg.get(name)
+        if not isinstance(block, dict):
+            violations.append(
+                f"supabase/config.toml: missing [functions.{name}] block for supabase/functions/{name}"
+            )
+            continue
+        if "verify_jwt" not in block or not isinstance(block["verify_jwt"], bool):
+            violations.append(
+                f"supabase/config.toml: [functions.{name}] must explicitly declare boolean verify_jwt"
+            )
+
+    if function_prefix:
+        for cfg_name in sorted(functions_cfg):
+            if not cfg_name.startswith(function_prefix):
+                violations.append(
+                    f"supabase/config.toml: [functions.{cfg_name}] must start with '{function_prefix}'"
+                )
+
     return violations
 
 
@@ -1236,6 +1284,7 @@ def main(argv: list[str] | None = None) -> int:
     buckets = {b.strip() for b in args.allowed_buckets.split(",") if b.strip()}
     violations = []
     violations.extend(check_functions(root, args.function_prefix))
+    violations.extend(check_config_toml_parity(root, function_prefix=args.function_prefix))
     violations.extend(
         check_migrations(root, object_prefix=args.object_prefix, allowed_buckets=buckets)
     )

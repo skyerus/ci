@@ -36,6 +36,30 @@ SECRET_RULES: list[tuple[str, re.Pattern[str]]] = [
         "Private key block",
         re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"),
     ),
+    (
+        "Supabase signed URL",
+        re.compile(
+            r"supabase\.co/storage/v1/object/(?:upload/)?sign/[^\s\"'<>]*[?&]token=eyJ[A-Za-z0-9_.-]{10,}"
+        ),
+    ),
+    (
+        "Google resumable upload session URI",
+        re.compile(
+            r"googleapis\.com/upload/[^\s\"'<>]*[?&]upload_id=[A-Za-z0-9_%~.-]{16,}"
+        ),
+    ),
+    (
+        "Meta/Instagram access token",
+        re.compile(r"\b(?:IG(?:AA|Q)[A-Za-z0-9_-]{24,}|EAA[A-Za-z0-9]{24,})\b"),
+    ),
+    (
+        "Raw Authorization Bearer token",
+        re.compile(
+            r"(?i)\bAuthorization:\s*Bearer\s+"
+            r"(?!(?:YOUR_|EXAMPLE_|PLACEHOLDER|REDACTED|DUMMY_|FAKE_|TEST_TOKEN|REPLACE_ME|INSERT_)[A-Za-z0-9._-]*\b)"
+            r"[A-Za-z0-9._~+/-]{20,}"
+        ),
+    ),
 ]
 
 
